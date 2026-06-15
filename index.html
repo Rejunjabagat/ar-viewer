@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>AR Viewer</title>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.165.0/examples/jsm/"
+    }
+  }
+  </script>
+
+  <!-- model-viewer only for AR session — not used for rendering -->
+  <script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/4.0.0/model-viewer.min.js"></script>
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: #0d0d0d;
+      color: #f0f0f0;
+      font-family: system-ui, -apple-system, sans-serif;
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    header {
+      padding: 10px 16px;
+      background: rgba(0,0,0,0.6);
+      backdrop-filter: blur(8px);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-shrink: 0;
+      z-index: 10;
+    }
+
+    header h1 {
+      font-size: 1rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      white-space: nowrap;
+    }
+
+    #anim-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    #anim-controls label {
+      font-size: 0.75rem;
+      opacity: 0.7;
+      white-space: nowrap;
+    }
+
+    #anim-select {
+      background: rgba(255,255,255,0.1);
+      color: #f0f0f0;
+      border: 1px solid rgba(255,255,255,0.2);
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 0.8rem;
+      cursor: pointer;
+      max-width: 160px;
+    }
+
+    #viewer-wrap { flex: 1; position: relative; overflow: hidden; }
+
+    canvas { display: block; width: 100%; height: 100%; }
+
+    /* Hidden model-viewer — only activates AR session on demand */
+    #mv {
+      position: absolute;
+      width: 1px; height: 1px;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    #loading-overlay {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(ellipse at center, #1a1a2e 0%, #0d0d0d 100%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 20px;
+      transition: opacity 0.5s ease;
+      z-index: 5;
+    }
+
+    #loading-overlay.hidden { opacity: 0; pointer-events: none; }
+
+    .spinner {
+      width: 52px; height: 52px;
+      border: 3px solid rgba(255,255,255,0.1);
+      border-top-color: #4d9fff;
+      border-radius: 50%;
+      animation: spin 0.9s linear infinite;
+    }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .loading-text { font-size: 0.9rem; opacity: 0.7; }
+    .loading-sub  { font-size: 0.75rem; opacity: 0.45; }
+
+    #progress-bar-container {
+      position: absolute;
+      bottom: 0; left: 0;
+      width: 100%; height: 3px;
+      background: rgba(255,255,255,0.05);
+      z-index: 6;
+    }
+
+    #progress-bar {
+      height: 100%;
+      background: linear-gradient(90deg, #4d9fff, #7b5cfa);
+      width: 0%;
+      transition: width 0.3s ease;
+    }
+
+    #ar-btn {
+      position: absolute;
+      bottom: 24px; left: 50%;
+      transform: translateX(-50%);
+      background: linear-gradient(135deg, #4d9fff, #7b5cfa);
+      color: #fff;
+      border: none;
+      border-radius: 24px;
+      padding: 12px 24px;
+      font-size: 0.95rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      box-shadow: 0 4px 20px rgba(77,159,255,0.4);
+      white-space: nowrap;
+      z-index: 4;
+      transition: transform 0.15s, box-shadow 0.15s;
+    }
+
+    #ar-btn:active {
+      transform: translateX(-50%) scale(0.96);
+      box-shadow: 0 2px 10px rgba(77,159,255,0.3);
+    }
+
+    #ar-btn svg { width: 20px; height: 20px; fill: currentColor; }
+
+    #no-ar-msg {
+      display: none;
+      position: absolute;
+      bottom: 80px; left: 50%;
+      transform: translateX(-50%);
+      background: rgba(0,0,0,0.7);
+      border-radius: 10px;
+      padding: 10px 16px;
+      font-size: 0.8rem;
+      opacity: 0.8;
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>3D / AR Viewer</h1>
+  <div id="anim-controls">
+    <label for="anim-select">Anim:</label>
+    <select id="anim-select"><option>Loading…</option></select>
+  </div>
+</header>
+
+<div id="viewer-wrap">
+  <canvas id="canvas"></canvas>
+
+  <!-- model-viewer is invisible — only used to call activateAR() -->
+  <model-viewer id="mv"
+    src="model.glb"
+    ar
+    ar-modes="webxr scene-viewer quick-look">
+  </model-viewer>
+
+  <div id="loading-overlay">
+    <div class="spinner"></div>
+    <div class="loading-text">Loading 3D model…</div>
+    <div class="loading-sub">~15 MB · Please wait</div>
+  </div>
+
+  <div id="progress-bar-container"><div id="progress-bar"></div></div>
+
+  <button id="ar-btn">
+    <svg viewBox="0 0 24 24">
+      <path d="M12 2L3 7v5c0 5.25 3.75 10.15 9 11.35C17.25 22.15 21 17.25 21 12V7L12 2zm0 2.18L19 8.3V12c0 4.22-2.8 8.16-7 9.38-4.2-1.22-7-5.16-7-9.38V8.3L12 4.18z"/>
+      <path d="M12 8l-4 2v4l4 2 4-2v-4l-4-2zm0 1.5l2.5 1.25v2.5L12 14.5l-2.5-1.25v-2.5L12 9.5z"/>
+    </svg>
+    View in AR
+  </button>
+
+  <div id="no-ar-msg">AR not supported on this device/browser</div>
+</div>
+
+<script type="module">
+import * as THREE         from 'three';
+import { OrbitControls }  from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader }     from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader }    from 'three/addons/loaders/DRACOLoader.js';
+
+// ── Renderer ──────────────────────────────────────────────────────────────
+const canvas   = document.getElementById('canvas');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled   = true;
+renderer.shadowMap.type      = THREE.PCFSoftShadowMap;
+renderer.toneMapping         = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.2;
+renderer.outputColorSpace    = THREE.SRGBColorSpace;
+
+// ── Scene ─────────────────────────────────────────────────────────────────
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0d0d0d);
+
+// ── Camera ────────────────────────────────────────────────────────────────
+const camera = new THREE.PerspectiveCamera(30, 1, 0.01, 2000);
+
+// ── Lights ────────────────────────────────────────────────────────────────
+scene.add(new THREE.AmbientLight(0xffffff, 1.5));
+
+const key = new THREE.DirectionalLight(0xffffff, 2.5);
+key.position.set(4, 8, 5);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+key.shadow.bias = -0.001;
+scene.add(key);
+
+const fill = new THREE.DirectionalLight(0xffffff, 0.8);
+fill.position.set(-4, 2, -4);
+scene.add(fill);
+
+const rim = new THREE.DirectionalLight(0xffffff, 0.4);
+rim.position.set(0, -3, -5);
+scene.add(rim);
+
+// ── Orbit controls ────────────────────────────────────────────────────────
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping   = true;
+controls.dampingFactor   = 0.07;
+controls.autoRotate      = true;
+controls.autoRotateSpeed = 0.6;
+controls.screenSpacePanning = false;
+
+// ── Load model ────────────────────────────────────────────────────────────
+const draco = new DRACOLoader();
+draco.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.165.0/examples/jsm/libs/draco/gltf/');
+
+const loader = new GLTFLoader();
+loader.setDRACOLoader(draco);
+
+const overlay = document.getElementById('loading-overlay');
+const bar     = document.getElementById('progress-bar');
+const sel     = document.getElementById('anim-select');
+
+loader.load(
+  'model.glb',
+
+  (gltf) => {
+    const model = gltf.scene;
+    scene.add(model);
+
+    // Shadows on every mesh
+    model.traverse(node => {
+      if (node.isMesh) {
+        node.castShadow    = true;
+        node.receiveShadow = true;
+      }
+    });
+
+    // ── Fit camera to model ───────────────────────────────────────────────
+    const box    = new THREE.Box3().setFromObject(model);
+    const center = box.getCenter(new THREE.Vector3());
+    const size   = box.getSize(new THREE.Vector3());
+    const maxDim = Math.max(size.x, size.y, size.z);
+    const dist   = (maxDim / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)))) * 1.5;
+
+    camera.position.set(center.x, center.y + size.y * 0.2, center.z + dist);
+    camera.lookAt(center);
+    controls.target.copy(center);
+    controls.minDistance = dist * 0.3;
+    controls.maxDistance = dist * 5;
+    controls.update();
+
+    // Shadow frustum covers model
+    const hs = maxDim * 1.2;
+    key.shadow.camera.left   = -hs;
+    key.shadow.camera.right  =  hs;
+    key.shadow.camera.top    =  hs;
+    key.shadow.camera.bottom = -hs;
+    key.shadow.camera.far    = dist * 6;
+    key.shadow.camera.updateProjectionMatrix();
+
+    // ── Animations ────────────────────────────────────────────────────────
+    const clips = gltf.animations;
+
+    if (clips.length > 0) {
+      // Mixer is rooted on the GLTF's own scene — guaranteed binding
+      const mixer = new THREE.AnimationMixer(model);
+      let activeActions = [];
+
+      const playAll = () => {
+        activeActions.forEach(a => { a.stop(); a.reset(); });
+        activeActions = clips.map(clip => {
+          const a = mixer.clipAction(clip);
+          a.loop = THREE.LoopRepeat;
+          a.play();
+          return a;
+        });
+      };
+
+      const playSingle = name => {
+        activeActions.forEach(a => { a.stop(); a.reset(); });
+        const clip = clips.find(c => c.name === name);
+        if (!clip) return;
+        const a = mixer.clipAction(clip);
+        a.loop = THREE.LoopRepeat;
+        a.play();
+        activeActions = [a];
+      };
+
+      // Start everything at once
+      playAll();
+
+      // Build dropdown
+      sel.innerHTML = '<option value="__all__">▶ All animations</option>';
+      clips.forEach(c => {
+        const o = document.createElement('option');
+        o.value       = c.name;
+        o.textContent = c.name.length > 24 ? c.name.slice(0, 22) + '…' : c.name;
+        sel.appendChild(o);
+      });
+      sel.addEventListener('change', () =>
+        sel.value === '__all__' ? playAll() : playSingle(sel.value)
+      );
+
+      // ── Render loop (drives mixer + controls) ─────────────────────────
+      const clock = new THREE.Clock();
+      (function animate() {
+        requestAnimationFrame(animate);
+        mixer.update(clock.getDelta());
+        controls.update();
+        renderer.render(scene, camera);
+      })();
+
+    } else {
+      document.getElementById('anim-controls').style.display = 'none';
+
+      // Still need a render loop even with no animations
+      (function animate() {
+        requestAnimationFrame(animate);
+        controls.update();
+        renderer.render(scene, camera);
+      })();
+    }
+
+    overlay.classList.add('hidden');
+  },
+
+  // Progress
+  xhr => {
+    if (xhr.total > 0)
+      bar.style.width = Math.round((xhr.loaded / xhr.total) * 100) + '%';
+  },
+
+  // Error
+  err => console.error('[AR Viewer] Model load error:', err)
+);
+
+// ── Resize handler ────────────────────────────────────────────────────────
+function onResize() {
+  const wrap = document.getElementById('viewer-wrap');
+  const w = wrap.clientWidth, h = wrap.clientHeight;
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', onResize);
+onResize();
+
+// ── AR button — delegates to hidden model-viewer ──────────────────────────
+const mv    = document.getElementById('mv');
+const arBtn = document.getElementById('ar-btn');
+
+arBtn.addEventListener('click', () => {
+  if (mv.canActivateAR) {
+    mv.activateAR();
+  } else {
+    document.getElementById('no-ar-msg').style.display = 'block';
+  }
+});
+
+// Once model-viewer finishes loading, hide AR button if device can't do AR
+mv.addEventListener('load', () => {
+  if (!mv.canActivateAR) {
+    arBtn.style.display = 'none';
+    document.getElementById('no-ar-msg').style.display = 'block';
+  }
+});
+</script>
+</body>
+</html>
